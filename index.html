@@ -4094,9 +4094,29 @@
       f.appendChild(el('div', '', p.descripcion || 'Consumo'));
       f.appendChild(el('div', 'der', fmt(estado.saldoPen[p.id], p.moneda)));
       f.appendChild(el('div', 'sub', fmtFecha(p.fecha)));
+      const bQuitar = el('button', 'anular', 'Anular este consumo');
+      bQuitar.type = 'button';
+      bQuitar.style.marginTop = '6px';
+      bQuitar.addEventListener('click', function () { anularConsumoResumen(p); });
+      f.appendChild(bQuitar);
       caja.appendChild(f);
     });
     fila.appendChild(caja);
+  }
+
+  // Saca un consumo mal cargado del resumen: anula la compra con todas sus cuotas (o solo la cuota si no tiene compra)
+  async function anularConsumoResumen(p) {
+    const compra = p.compra ? estado.compras.filter(function (c) { return c.id === p.compra; })[0] : null;
+    const texto = compra
+      ? '¿Anular la compra "' + (compra.descripcion || 'Consumo') + '" de ' + fmt(compra.monto, compra.moneda) + '? Se anulan también todas sus cuotas y desaparece del gasto.'
+      : '¿Anular "' + (p.descripcion || 'este consumo') + '" (' + fmt(estado.saldoPen[p.id], p.moneda) + ') del resumen?';
+    if (!confirm(texto)) return;
+    try {
+      if (compra) await api('anular_compra', { id: compra.id });
+      else await api('anular', { hoja: 'pendientes', id: p.id });
+      toast('Consumo anulado');
+      await cargar();
+    } catch (err) { toast(err.message); }
   }
 
   function togglePagoResumen(g, fila) {
@@ -4709,7 +4729,7 @@
   document.querySelectorAll('input[name=tipo]').forEach(function (r) { r.addEventListener('change', actualizarFormMov); });
   ['cuenta', 'cuenta-destino'].forEach(function (id) { $(id).addEventListener('change', actualizarFormMov); });
   ['monto', 'monto-dest'].forEach(function (id) { $(id).addEventListener('input', actualizarTC); });
-  const APP_VERSION = '15/10/2026 · dónde falta plata solo este mes';
+  const APP_VERSION = '01/11/2026 · anular consumos desde el resumen';
   $('version').textContent = 'Versión ' + APP_VERSION;
   const esLocal = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || esLocal)) {
