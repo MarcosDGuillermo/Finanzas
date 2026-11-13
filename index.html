@@ -3064,6 +3064,64 @@
     return filaCC(p.descripcion || 'Pendiente', fmt(p.saldo, p.moneda), sub, apagada ? 'cerrado' : (cobra ? 'pos' : 'neg'));
   }
 
+  // Historial mes a mes de lo pagado / cobrado a una contraparte, para comparar
+  let mesesHistCC = 12;
+  function historialCC(cp) {
+    const caja = el('div', 'cp-hist');
+    caja.appendChild(el('h3', '', 'Consumo por mes'));
+    if (!cp.pagos.length) { caja.appendChild(el('div', 'cp-vacio', 'Todavía no hay pagos ni cobros para comparar.')); return caja; }
+    const fila = el('div', 'campo'); fila.style.margin = '4px 0 8px';
+    const sel = el('select');
+    [[3, 'Últimos 3 meses'], [6, 'Últimos 6 meses'], [12, 'Últimos 12 meses'], [24, 'Últimos 24 meses']].forEach(function (o) {
+      const op = el('option', '', o[1]); op.value = o[0]; sel.appendChild(op);
+    });
+    sel.value = String(mesesHistCC);
+    sel.addEventListener('change', function () { mesesHistCC = Number(sel.value); renderCC(); });
+    fila.appendChild(sel); caja.appendChild(fila);
+
+    const ymHoy = hoy().slice(0, 7);
+    const grupos = {};
+    cp.pagos.forEach(function (x) {
+      const k = (x.tipo === 'a_cobrar' ? 'c' : 'p') + '|' + x.moneda;
+      const g = grupos[k] = grupos[k] || { cobro: x.tipo === 'a_cobrar', mon: x.moneda, meses: {} };
+      const ym = String(x.fecha).slice(0, 7);
+      g.meses[ym] = (g.meses[ym] || 0) + Number(x.monto);
+    });
+    const N = mesesHistCC;
+    Object.keys(grupos).sort().forEach(function (k) {
+      const g = grupos[k];
+      const f = function (v) { return g.mon === 'USD' ? fmt(v, g.mon) : fmt0(v, g.mon); };
+      const val = function (ym) { return g.meses[ym] || 0; };
+      const lista = [];
+      for (let i = 0; i < N; i++) lista.push(sumarMeses(ymHoy + '-01', -i).slice(0, 7));
+      const max = Math.max.apply(null, lista.map(val).concat([1]));
+      caja.appendChild(el('div', 'rotulo', (g.cobro ? 'Cobros' : 'Pagos') + ' en ' + g.mon));
+      lista.forEach(function (ym) {
+        const v = val(ym);
+        const ant = val(sumarMeses(ym + '-01', -1).slice(0, 7));
+        const r = el('div', 'cp-fila');
+        r.appendChild(el('div', '', nombreMes(ym + '-01') + (ym === ymHoy ? ' (en curso)' : '')));
+        const der = el('div', 'der', f(v));
+        r.appendChild(der);
+        const barra = el('div'); barra.style.cssText = 'height:6px;border-radius:3px;background:' + (g.cobro ? 'var(--ingreso)' : 'var(--acento)') + ';opacity:.7;width:' + Math.round(v / max * 100) + '%;margin-top:4px;flex-basis:100%';
+        r.appendChild(barra);
+        if (ant > 0.001 && ym !== ymHoy && v > 0.001) {
+          const d = (v - ant) / ant * 100;
+          r.appendChild(el('div', 'sub', (d >= 0 ? '▲ ' : '▼ ') + Math.abs(d).toFixed(0) + '% vs el mes anterior'));
+        }
+        caja.appendChild(r);
+      });
+      // Promedio de los últimos 3 meses cerrados contra los 3 anteriores
+      const cerrados = []; for (let i = 1; i <= 6; i++) cerrados.push(val(sumarMeses(ymHoy + '-01', -i).slice(0, 7)));
+      const u3 = (cerrados[0] + cerrados[1] + cerrados[2]) / 3, a3 = (cerrados[3] + cerrados[4] + cerrados[5]) / 3;
+      const tot = lista.reduce(function (a, ym) { return a + val(ym); }, 0);
+      let txt = 'Total del período: ' + f(tot) + ' · promedio por mes: ' + f(tot / N) + '.';
+      if (a3 > 0.001) { const d = (u3 - a3) / a3 * 100; txt += ' Últimos 3 meses cerrados: ' + f(u3) + ' por mes, ' + (d >= 0 ? d.toFixed(0) + '% más' : Math.abs(d).toFixed(0) + '% menos') + ' que los 3 anteriores (' + f(a3) + ').'; }
+      const n = el('p', 'nota', txt); n.style.marginTop = '8px'; caja.appendChild(n);
+    });
+    return caja;
+  }
+
   function detalleCC(cp) {
     const det = el('div', 'cp-detalle');
     const abiertosCP = cp.pendientes.filter(function (p) { return p.saldo > 0.001; }).sort(porVencimiento);
@@ -3082,6 +3140,8 @@
       d.addEventListener('toggle', function () { masAbiertoCC[cp.id] = d.open; });
       det.appendChild(d);
     }
+
+    det.appendChild(historialCC(cp));
 
     det.appendChild(el('h3', '', 'Pagos y cobros registrados'));
     if (!cp.pagos.length) {
@@ -4729,7 +4789,7 @@
   document.querySelectorAll('input[name=tipo]').forEach(function (r) { r.addEventListener('change', actualizarFormMov); });
   ['cuenta', 'cuenta-destino'].forEach(function (id) { $(id).addEventListener('change', actualizarFormMov); });
   ['monto', 'monto-dest'].forEach(function (id) { $(id).addEventListener('input', actualizarTC); });
-  const APP_VERSION = '01/11/2026 · anular consumos desde el resumen';
+  const APP_VERSION = '12/11/2026 · consumo por mes de cada contraparte';
   $('version').textContent = 'Versión ' + APP_VERSION;
   const esLocal = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || esLocal)) {
