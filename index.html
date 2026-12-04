@@ -690,6 +690,12 @@
     </section>
 
     <section>
+      <h2>Presupuesto vs. real</h2>
+      <div class="filtro"><label for="sel-comp">Mes</label> <select id="sel-comp"></select></div>
+      <div id="comp-pre"></div>
+    </section>
+
+    <section>
       <h2>Este mes</h2>
       <div class="lista" id="lista-pre"></div>
     </section>
@@ -3251,6 +3257,7 @@
     renderCuentasAdmin();
     renderTarjetas();
     renderPresupuestos();
+    renderComparativo();
   }
 
   // ---- Cargas guardadas en el celular cuando no hay señal ----
@@ -3891,6 +3898,112 @@
         lc.appendChild(f);
       });
     });
+  }
+
+  // ---- Presupuesto vs. real, mes a mes (los últimos 4 meses; la app solo tiene los movimientos de 90 días) ----
+  const compAbiertos = {};
+  function renderComparativo() {
+    const cont = $('comp-pre'), sel = $('sel-comp');
+    if (!cont || !sel) return;
+    const fm = function (v, mon) { return mon === 'USD' ? fmt(v, mon) : fmt0(v, mon); };
+    const hoyIso = hoy(), ymHoy = hoyIso.slice(0, 7);
+    const previo = sel.value;
+    sel.innerHTML = '';
+    for (let i = 0; i < 4; i++) {
+      const ym = sumarMeses(ymHoy + '-01', -i).slice(0, 7);
+      const o = el('option', '', nombreMes(ym + '-01').replace(/^./, function (c) { return c.toUpperCase(); }) + (i === 0 ? ' (en curso)' : ''));
+      o.value = ym;
+      sel.appendChild(o);
+    }
+    sel.value = Array.prototype.some.call(sel.options, function (o) { return o.value === previo; }) ? previo : ymHoy;
+    const ym = sel.value;
+    const y = Number(ym.slice(0, 4)), m = Number(ym.slice(5, 7)), D = diasDelMes(y, m);
+    const esActual = ym === ymHoy;
+    const diaHoy = Number(hoyIso.slice(8, 10));
+    cont.innerHTML = '';
+
+    const real = gastosEntre(isoDia(y, m, 1), isoDia(y, m, D));
+    const presup = {};   // moneda -> categoría -> presupuestado en el mes
+    presupuestosActivos().forEach(function (pre) {
+      const t = detallePresupuesto(pre, y, m).total;
+      if (!presup[pre.moneda]) presup[pre.moneda] = {};
+      presup[pre.moneda][pre.categoria] = (presup[pre.moneda][pre.categoria] || 0) + t;
+    });
+    const monedas = ordenMonedas(Object.keys(presup).concat(Object.keys(real)).filter(function (x, i, a) { return a.indexOf(x) === i; }));
+    if (!monedas.length) { cont.appendChild(el('div', 'vacio', 'No hay presupuestos ni gastos para este mes.')); return; }
+
+    monedas.forEach(function (mon) {
+      const P = presup[mon] || {}, R = (real[mon] && real[mon].cats) || {};
+      const cids = Object.keys(P).concat(Object.keys(R)).filter(function (c, i, a) { return a.indexOf(c) === i; });
+      const filas = cids.map(function (cid) {
+        return { cid: cid, pres: P[cid] || 0, gast: R[cid] ? R[cid].total : 0, items: R[cid] ? R[cid].items : [], con: P[cid] !== undefined };
+      });
+      const conPres = filas.filter(function (f) { return f.con; }).sort(function (a, b) { return (b.gast / (b.pres || 1)) - (a.gast / (a.pres || 1)); });
+      const sinPres = filas.filter(function (f) { return !f.con && f.gast > 0.001; }).sort(function (a, b) { return b.gast - a.gast; });
+      const totPres = conPres.reduce(function (a, f) { return a + f.pres; }, 0);
+      const totGast = conPres.reduce(function (a, f) { return a + f.gast; }, 0);
+      const totSin = sinPres.reduce(function (a, f) { return a + f.gast; }, 0);
+      const dif = totPres - totGast;
+
+      const bloque = el('div', mon === 'USD' ? 'moneda-usd' : '');
+      if (conPres.length) {
+        bloque.appendChild(el('div', 'g-tot', nombreMoneda(mon) + ' · presupuestado ' + fm(totPres, mon) + ', gastado ' + fm(totGast, mon)));
+        const r = el('p', 'res-frase' + (dif < 0 ? ' neg' : ''), dif >= 0
+          ? 'Vas ' + fm(dif, mon) + ' por debajo del presupuesto (' + Math.round(totGast / (totPres || 1) * 100) + '% usado).'
+          : 'Te pasaste ' + fm(-dif, mon) + ' del presupuesto total (' + Math.round(totGast / (totPres || 1) * 100) + '% usado).');
+        if (dif >= 0) r.className = 'res-frase pos';
+        bloque.appendChild(r);
+      } else {
+        bloque.appendChild(el('div', 'g-tot', nombreMoneda(mon) + ' · sin presupuestos en esta moneda'));
+      }
+
+      const pintar = function (f) {
+        const clave = ym + '|' + mon + '|' + f.cid;
+        const fila = el('div', 'g-fila');
+        const cab = el('div', 'g-cab');
+        cab.appendChild(el('span', 'g-nom', f.cid ? nombreCategoria(f.cid) : 'Sin categoría'));
+        cab.appendChild(el('span', 'g-monto', fm(f.gast, mon) + (f.con ? ' de ' + fm(f.pres, mon) : '')));
+        fila.appendChild(cab);
+        const sub = el('div', 'g-sub');
+        if (f.con) {
+          const ratio = f.pres > 0 ? f.gast / f.pres : (f.gast > 0 ? 2 : 0);
+          const barra = el('div', 'g-barra'), i = document.createElement('i');
+          i.style.width = Math.min(100, Math.round(ratio * 100)) + '%';
+          i.style.background = ratio > 1 ? 'var(--gasto)' : ratio >= 0.8 ? 'var(--ambar)' : 'var(--ingreso)';
+          barra.appendChild(i); fila.appendChild(barra);
+          sub.appendChild(el('span', '', Math.round(ratio * 100) + '% usado' +
+            (esActual && f.pres > 0 ? ' · al día ' + diaHoy + ' "tocaría" ~' + fm(f.pres * diaHoy / D, mon) : '')));
+          const d = f.pres - f.gast;
+          sub.appendChild(el('span', d >= 0 ? 'baja' : 'sube', d >= 0 ? 'Queda ' + fm(d, mon) : 'Excedido ' + fm(-d, mon)));
+        } else {
+          sub.appendChild(el('span', '', 'Sin presupuesto · ' + f.items.length + (f.items.length === 1 ? ' gasto' : ' gastos')));
+        }
+        fila.appendChild(sub);
+        const det = el('div', 'g-det'); det.hidden = !compAbiertos[clave];
+        if (!f.items.length) det.appendChild(el('div', 'g-d', 'Sin gastos cargados en este mes.'));
+        f.items.slice().sort(function (a, b) { return b.monto - a.monto; }).slice(0, 10).forEach(function (it) {
+          const r = el('div', '');
+          r.appendChild(el('span', 'g-d', fmtFecha(it.fecha).slice(0, 5) + ' · ' + it.desc));
+          r.appendChild(el('span', '', fm(it.monto, mon)));
+          det.appendChild(r);
+        });
+        if (f.items.length > 10) det.appendChild(el('div', 'g-d', 'y ' + (f.items.length - 10) + ' más de menor monto'));
+        fila.appendChild(det);
+        fila.addEventListener('click', function () { compAbiertos[clave] = !compAbiertos[clave]; det.hidden = !compAbiertos[clave]; });
+        bloque.appendChild(fila);
+      };
+      conPres.forEach(pintar);
+      if (sinPres.length) {
+        bloque.appendChild(el('div', 'g-tot', 'Gastos sin presupuesto · ' + fm(totSin, mon)));
+        sinPres.forEach(pintar);
+      }
+      cont.appendChild(bloque);
+    });
+    const nota = 'Cuenta movimientos de gasto y compras con tarjeta (en la fecha de la compra). Tocá una categoría para ver los gastos que la componen.';
+    cont.appendChild(el('p', 'nota', nota));
+    if (ym + '-01' < restarDiasIso(hoyIso, MOV_DIAS_APP)) {
+      cont.appendChild(el('p', 'nota neg', 'La app carga solo los últimos ' + MOV_DIAS_APP + ' días de movimientos: en este mes el gastado puede estar incompleto. El historial completo está en la planilla.'));
+    }
   }
 
   function toggleEditarPresupuesto(pre, fila) {
@@ -4744,6 +4857,7 @@
   $('tab-tar').addEventListener('click', function () { mostrar('tar'); });
   $('tab-pre').addEventListener('click', function () { mostrar('pre'); });
   $('form-pre').addEventListener('submit', guardarPresupuesto);
+  $('sel-comp').addEventListener('change', renderComparativo);
   $('form-cat').addEventListener('submit', guardarCategoria);
   $('pr-cat').addEventListener('change', function () {
     $('wrap-pr-nueva').hidden = this.value !== '__nueva__';
@@ -4789,7 +4903,7 @@
   document.querySelectorAll('input[name=tipo]').forEach(function (r) { r.addEventListener('change', actualizarFormMov); });
   ['cuenta', 'cuenta-destino'].forEach(function (id) { $(id).addEventListener('change', actualizarFormMov); });
   ['monto', 'monto-dest'].forEach(function (id) { $(id).addEventListener('input', actualizarTC); });
-  const APP_VERSION = '12/11/2026 · consumo por mes de cada contraparte';
+  const APP_VERSION = '04/12/2026 · presupuesto vs. real por mes';
   $('version').textContent = 'Versión ' + APP_VERSION;
   const esLocal = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || esLocal)) {
