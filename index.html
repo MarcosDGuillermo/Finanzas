@@ -3292,6 +3292,7 @@
     }
     if (action === 'suscribir_tarjeta') return 'Suscripción ' + d.descripcion + ' ' + fmt(d.monto, d.moneda) + ' x ' + d.meses + ' meses';
     if (action === 'concretar_compra') return 'Compra de dólares';
+    if (action === 'devolver_compra') return 'Devolución de compra ' + d.monto;
     if (action === 'pagar_resumen') return 'Pago de resumen ' + fmt(d.monto, d.moneda);
     if (action === 'supuestos_guardar') return 'Supuestos de inflación';
     return action;
@@ -4271,10 +4272,87 @@
       bQuitar.type = 'button';
       bQuitar.style.marginTop = '6px';
       bQuitar.addEventListener('click', function () { anularConsumoResumen(p); });
+      const compraP = p.compra ? estado.compras.filter(function (x) { return x.id === p.compra; })[0] : null;
+      if (compraP) {
+        const bDev = el('button', 'anular', 'Registrar devolución');
+        bDev.type = 'button';
+        bDev.style.cssText = 'margin-top:6px;margin-right:16px';
+        bDev.addEventListener('click', function () { toggleDevolucion(compraP, f); });
+        f.appendChild(bDev);
+      }
       f.appendChild(bQuitar);
       caja.appendChild(f);
     });
     fila.appendChild(caja);
+  }
+
+  // Devolución de una compra con tarjeta (total o parcial): se descuenta del resumen que viene;
+  // si parte ya se pagó en un resumen anterior, entra como ingreso en la cuenta que elijas.
+  function toggleDevolucion(c, fila) {
+    if (cerrarForms(fila, 'devolucion')) return;
+    const caja = el('div', 'pago-form');
+    caja.setAttribute('data-tipo', 'devolucion');
+    const abiertas = estado.pendientes.filter(function (p) { return p.compra === c.id && p.estado === 'pendiente'; })
+      .sort(function (a, b) { return a.vencimiento < b.vencimiento ? -1 : a.vencimiento > b.vencimiento ? 1 : 0; });
+    const abierto = abiertas.reduce(function (a, p) { return a + Number(p.monto); }, 0);
+    const cuentas = estado.cuentas.filter(function (x) { return x.moneda === c.moneda; });
+
+    caja.appendChild(el('div', 'nota', 'Compra: ' + (c.descripcion || 'Compra') + ' · ' + fmt(c.monto, c.moneda) + (Number(c.devuelto) > 0.001 ? ' (ya devolviste ' + fmt(c.devuelto, c.moneda) + ')' : '')));
+    const campos = el('div', 'campos');
+    const fMonto = campoTexto('Monto devuelto', String(Number(c.monto).toFixed(2)).replace('.', ','), 'monto');
+    const fFecha = campoFecha('Fecha de la devolución', hoy());
+    const cCta = el('div', 'campo ancho');
+    cCta.appendChild(el('label', '', 'Cuenta donde te devolvieron (solo para lo que ya habías pagado)'));
+    const sCta = document.createElement('select');
+    const sin = el('option', '', 'Elegir cuenta...'); sin.value = ''; sCta.appendChild(sin);
+    cuentas.forEach(function (x) { const o = el('option', '', x.nombre + ' (' + x.moneda + ')'); o.value = x.id; sCta.appendChild(o); });
+    cCta.appendChild(sCta);
+    campos.appendChild(fMonto.caja); campos.appendChild(fFecha.caja); campos.appendChild(cCta);
+    caja.appendChild(campos);
+    const info = el('div', 'nota');
+    caja.appendChild(info);
+
+    function actualizar() {
+      const m = parseMonto(fMonto.input.value);
+      const resto = m > abierto + 0.001 ? m - abierto : 0;
+      cCta.hidden = !(resto > 0.001);
+      if (!(m > 0)) { info.textContent = ''; return; }
+      const alResumen = Math.min(m, abierto);
+      let t = alResumen > 0.001
+        ? 'Se descuentan ' + fmt(alResumen, c.moneda) + ' del resumen que vence el ' + fmtFecha(abiertas[0].vencimiento) + (abiertas.length > 1 ? ' (y siguientes si hace falta)' : '') + '. '
+        : '';
+      if (resto > 0.001) t += fmt(resto, c.moneda) + ' ya estaban pagados: se cargan como ingreso en la cuenta elegida. ';
+      t += 'El gasto de la compra baja en la categoría, en el mes en que la hiciste.';
+      info.textContent = t;
+    }
+    fMonto.input.addEventListener('input', actualizar);
+    actualizar();
+
+    const botones = el('div', 'botones');
+    const ok = el('button', 'principal', 'Confirmar devolución');
+    ok.type = 'button';
+    const cancelar = el('button', 'anular', 'Cancelar');
+    cancelar.type = 'button';
+    cancelar.addEventListener('click', function () { caja.remove(); });
+    ok.addEventListener('click', async function () {
+      const m = parseMonto(fMonto.input.value);
+      if (!(m > 0)) { toast('Ingresá un monto mayor a 0'); fMonto.input.focus(); return; }
+      if (m > Number(c.monto) + 0.001) { toast('La devolución supera lo que queda de la compra (' + fmt(c.monto, c.moneda) + ')'); return; }
+      if (m > abierto + 0.001 && !sCta.value) { toast('Elegí la cuenta donde te devolvieron lo que ya habías pagado'); sCta.focus(); return; }
+      ok.disabled = true; ok.textContent = 'Guardando...';
+      try {
+        const r = await guardarOp('devolver_compra', { compra: c.id, monto: m, fecha: fFecha.input.value, cuenta: m > abierto + 0.001 ? sCta.value : '' });
+        if (r.encolado) { toast(msgEncolado(r)); caja.remove(); }
+        else { toast('Devolución registrada'); await cargar(); }
+      } catch (err) {
+        toast('No se registró: ' + err.message);
+        ok.disabled = false; ok.textContent = 'Confirmar devolución';
+      }
+    });
+    botones.appendChild(ok); botones.appendChild(cancelar);
+    caja.appendChild(botones);
+    fila.appendChild(caja);
+    fMonto.input.focus();
   }
 
   // Saca un consumo mal cargado del resumen: anula la compra con todas sus cuotas (o solo la cuota si no tiene compra)
@@ -4467,8 +4545,14 @@
         const partes = [fmtFecha(c.fecha), nombreTarjeta(c.tarjeta)];
         if (c.categoria && nombreCat[c.categoria]) partes.push(nombreCat[c.categoria]);
         partes.push(n > 1 ? n + ' cuotas de ' + fmt(cuota, c.moneda) : 'En 1 pago');
+        if (Number(c.devuelto) > 0.001) partes.push('Devuelto ' + fmt(c.devuelto, c.moneda));
         fila.appendChild(el('div', 'meta', partes.join(' · ')));
         const acc = el('div', 'acc');
+        const bDev = el('button', 'anular', 'Devolución');
+        bDev.type = 'button';
+        bDev.style.marginRight = '12px';
+        bDev.addEventListener('click', function () { toggleDevolucion(c, fila); });
+        acc.appendChild(bDev);
         const b = el('button', 'anular', 'Anular');
         b.type = 'button';
         b.addEventListener('click', function () { anularCompra(c); });
@@ -4903,7 +4987,7 @@
   document.querySelectorAll('input[name=tipo]').forEach(function (r) { r.addEventListener('change', actualizarFormMov); });
   ['cuenta', 'cuenta-destino'].forEach(function (id) { $(id).addEventListener('change', actualizarFormMov); });
   ['monto', 'monto-dest'].forEach(function (id) { $(id).addEventListener('input', actualizarTC); });
-  const APP_VERSION = '04/12/2026 · presupuesto vs. real por mes';
+  const APP_VERSION = '30/12/2026 · devoluciones de tarjeta';
   $('version').textContent = 'Versión ' + APP_VERSION;
   const esLocal = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || esLocal)) {
